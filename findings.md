@@ -18,6 +18,7 @@
 - 用户反馈窗口拉伸时终端区域与窗口边框之间会出现黑色区域，拉伸变大后黑色区域周期性变大/消失。
 
 ## 研究发现
+- 阶段 43：以评审关注的视觉、导航、功能和交互为准，复核 Ratatui 绘制缓冲区的六种状态。第一轮发现非焦点标题对比不足，同时窄窗隐藏下载，长文件名遮住扩展名。后两轮修正这些问题，并在无效 IP 弹窗中保留原输入与就地错误。参考 [Awwwards 可用性指南](https://www.awwwards.com/mobile-excellence-guidelines.pdf)、[Webby 软件评审维度](https://www.webbyawards.com/judging-criteria/) 和 [FWA 创新与设计说明](https://thefwa.com/submit)。
 - 阶段 42：自动同步的开启状态与端口绑定分开保存。旧配置没有开启状态时默认为开启。首次同步时使用当前选中的在线 ADB 设备，已有绑定优先，设备晚于串口上线时主动同步。
 - 阶段 41：xterm 缩窄时会截短光标所在行，保留仍可见的单元格。实机 mksh 重绘发出回车、输入窗口和越界标记、回退字符，写到倒数第二列。旧末列因此可能遗留字形。修复仅在收到这类重绘、确认它停在末列之前且残留单元格仍是缩窗前的内容时插入 xterm 本地 ECH。参考 https://android.googlesource.com/platform/external/mksh/+/refs/tags/android-mainline-12.0.0_r100/src/edit.c 。
 - 阶段 40：实机 ADB 设备 `2253005` 的 `ro.boot.console` 为 `ttyFIQ0`，普通 ADB Shell 无权打开该 tty，设备自带的 `su 0 stty -F /dev/ttyFIQ0 size` 可读取行列数。通过 ADB 调整 tty 可让内核通知前台进程组，无需往串口输入流插入命令。参考 https://man7.org/linux/man-pages/man2/TIOCGWINSZ.2const.html 。

@@ -1,6 +1,7 @@
 use crate::{
     adb_shell_protocol::TerminalSize,
     backend::{self, Adb, Connection, Device, ManagedChild, Result, SessionEvent},
+    editor::Editor,
     files::{self, Browser, Entry},
     settings::Settings,
     terminal::{self, Session},
@@ -37,6 +38,8 @@ pub enum Tab {
 
 #[derive(Clone, Copy)]
 pub enum FileAction {
+    Back,
+    Forward,
     Refresh,
     Path,
     Upload,
@@ -101,6 +104,7 @@ pub enum Field {
 pub struct UploadNames {
     pub files: Vec<(PathBuf, String)>,
     pub index: usize,
+    pub editor: Editor,
 }
 
 pub enum Modal {
@@ -111,11 +115,13 @@ pub enum Modal {
     },
     Edit {
         title: String,
-        value: String,
+        editor: Editor,
         field: Field,
+        error: Option<String>,
     },
     Upload(UploadNames),
     Help,
+    Notice(String),
 }
 
 enum JobEvent {
@@ -346,7 +352,6 @@ impl App {
     }
 
     fn tick(&mut self) {
-        self.scrcpy.retain(|_, process| process.running());
         if Instant::now() >= self.next_refresh {
             self.refresh_devices();
         }
@@ -534,8 +539,9 @@ impl App {
     fn edit(&mut self, title: &str, value: String, field: Field) {
         self.modal = Some(Modal::Edit {
             title: title.into(),
-            value,
+            editor: Editor::new(value),
             field,
+            error: None,
         });
     }
 
@@ -721,6 +727,7 @@ impl App {
             return;
         };
         browser.loading = true;
+        browser.list_failed = false;
         browser.request = request;
         self.job(move |adb| {
             let result = files::list(adb, &device, &path);
@@ -781,6 +788,18 @@ impl App {
         let device = self.file_device()?;
         let browser = &self.files[&device];
         match action {
+            FileAction::Back | FileAction::Forward => {
+                let index = if matches!(action, FileAction::Back) {
+                    browser.history_index.checked_sub(1)
+                } else {
+                    Some(browser.history_index + 1)
+                };
+                if let Some((index, path)) =
+                    index.and_then(|i| browser.history.get(i).cloned().map(|p| (i, p)))
+                {
+                    self.list_files(device, path, Some(index));
+                }
+            }
             FileAction::Refresh => self.list_files(device, browser.path.clone(), None),
             FileAction::Path => self.edit("前往设备路径", browser.path.clone(), Field::Path),
             FileAction::Mkdir => self.edit("新建目录", String::new(), Field::Mkdir),
@@ -863,7 +882,12 @@ impl App {
         if files.is_empty() {
             return Err("没有要上传的文件".into());
         }
-        self.modal = Some(Modal::Upload(UploadNames { files, index: 0 }));
+        let editor = Editor::new(files[0].1.clone());
+        self.modal = Some(Modal::Upload(UploadNames {
+            files,
+            index: 0,
+            editor,
+        }));
         Ok(())
     }
 
@@ -1110,7 +1134,10 @@ impl App {
                 browser.loading = false;
                 match result {
                     Ok(entries) => browser.apply(path, entries, history),
-                    Err(error) => self.result(Err(error)),
+                    Err(error) => {
+                        browser.list_failed = true;
+                        self.result(Err(error));
+                    }
                 }
             }
             JobEvent::TreeListing(id, request, path, result) => {
@@ -1179,15 +1206,18 @@ impl App {
         }
     }
 
-    fn drain(&mut self) {
+    fn drain(&mut self) -> bool {
+        let mut changed = false;
         while let Ok(event) = self.job_events.try_recv() {
             self.handle_job(event);
+            changed = true;
         }
         for _ in 0..256 {
             match self.io_events.try_recv() {
                 Ok(SessionEvent::Output(id, bytes)) => {
                     if let Some(session) = self.by_generation(id) {
                         session.output(&bytes);
+                        changed = true;
                     }
                 }
                 Ok(SessionEvent::Ended(id, result)) => {
@@ -1205,11 +1235,13 @@ impl App {
                                 .map(|()| format!("{label}已关闭"))
                                 .map_err(|error| format!("{label}已断开：{error}")),
                         );
+                        changed = true;
                     }
                 }
                 Err(_) => break,
             }
         }
+        changed
     }
 
     fn key(&mut self, event: KeyEvent, geometry: ui::Geometry) {
@@ -1321,7 +1353,7 @@ impl App {
             return;
         }
         match &mut modal {
-            Modal::Help => return,
+            Modal::Help | Modal::Notice(_) => return,
             Modal::Pick { options, index, .. } => match key.code {
                 KeyCode::Up => *index = index.saturating_sub(1),
                 KeyCode::Down => *index = (*index + 1).min(options.len().saturating_sub(1)),
@@ -1333,21 +1365,33 @@ impl App {
                 }
                 _ => {}
             },
-            Modal::Edit { field, value, .. } => {
+            Modal::Edit {
+                field,
+                editor,
+                error,
+                ..
+            } => {
                 if key.code == KeyCode::Enter {
-                    let result = self.submit(field.clone(), value.clone());
-                    if let Err(error) = result {
-                        self.result(Err(error));
+                    let result = self.submit(field.clone(), editor.text().to_owned());
+                    if let Err(message) = result {
+                        self.result(Err(message.clone()));
+                        *error = Some(message);
                         self.modal = Some(modal);
                     }
                     return;
                 }
-                edit_value(key, value);
+                let previous = error.as_ref().map(|_| editor.text().to_owned());
+                editor.key(key);
+                if previous.is_some_and(|text| text != editor.text()) {
+                    *error = None;
+                }
             }
             Modal::Upload(upload) => {
                 if key.code == KeyCode::Enter {
+                    upload.files[upload.index].1 = upload.editor.text().to_owned();
                     if upload.index + 1 < upload.files.len() {
                         upload.index += 1;
+                        upload.editor = Editor::new(upload.files[upload.index].1.clone());
                     } else {
                         match self.file_device() {
                             Ok(device) => {
@@ -1363,7 +1407,7 @@ impl App {
                         return;
                     }
                 } else {
-                    edit_value(key, &mut upload.files[upload.index].1);
+                    upload.editor.key(key);
                 }
             }
         }
@@ -1389,6 +1433,8 @@ impl App {
             KeyCode::F(2) => Some(Rename),
             KeyCode::Delete => Some(Delete),
             KeyCode::Char('s') => Some(Sync),
+            KeyCode::Left if alt => Some(Back),
+            KeyCode::Right if alt => Some(Forward),
             _ => None,
         };
         if let Some(action) = action {
@@ -1426,23 +1472,6 @@ impl App {
                 self.list_files(device, path, None);
                 return;
             }
-            KeyCode::Left | KeyCode::Right if alt && !browser.busy && !browser.loading => {
-                let index = if key.code == KeyCode::Left {
-                    browser.history_index.checked_sub(1)
-                } else {
-                    Some(browser.history_index + 1)
-                };
-                if let Some((index, path)) = index.and_then(|index| {
-                    browser
-                        .history
-                        .get(index)
-                        .cloned()
-                        .map(|path| (index, path))
-                }) {
-                    self.list_files(device, path, Some(index));
-                }
-                return;
-            }
             _ => {}
         }
         keep_visible(&mut browser.scroll, browser.cursor, visible);
@@ -1467,17 +1496,29 @@ impl App {
             return;
         }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            if geometry.help_at(pos) {
+                self.modal = Some(Modal::Help);
+                return;
+            }
+            if self.error && geometry.footer_at(pos) {
+                self.modal = Some(Modal::Notice(self.status.clone()));
+                return;
+            }
             if let Some(index) = ui::tab_at(self, geometry, pos) {
                 self.active = index;
                 self.sidebar = false;
                 return;
             }
-            if let Some(index) = geometry.control_at(pos, self.control_scroll) {
+            if let Some(index) = geometry.control_at(self, pos) {
                 self.control = index;
                 self.sidebar = true;
                 if let Some((_, action)) = ui::controls(self).get(index) {
                     self.action(action.clone());
                 }
+                return;
+            }
+            if let Some(action) = ui::serial_action_at(self, geometry, pos) {
+                self.action(action);
                 return;
             }
         }
@@ -1526,7 +1567,7 @@ impl App {
                         .get(browser.tree_scroll + tree_row)
                         .map(|&(depth, path, _)| (depth, path.to_owned()));
                     if let Some((depth, path)) = target {
-                        if column <= depth * 2 + 1 {
+                        if column <= geometry.tree_indent(depth) + 1 {
                             self.toggle_tree(device, path);
                         } else {
                             browser.expanded.remove(&path);
@@ -1602,8 +1643,16 @@ impl App {
                         }
                     }
                 }
-                if button == MouseButton::Right || geometry.in_file_actions(pos) {
+                if button == MouseButton::Right {
                     self.picked("设备文件操作", file_actions());
+                } else if button == MouseButton::Left {
+                    match ui::file_action_at(geometry, pos) {
+                        Some(ui::ToolbarAction::Menu) => {
+                            self.picked("设备文件操作", file_actions())
+                        }
+                        Some(ui::ToolbarAction::Run(action)) => self.action(Action::File(action)),
+                        None => {}
+                    }
                 }
             }
             return;
@@ -1653,10 +1702,12 @@ impl App {
     }
 
     fn paste(&mut self, value: String) {
-        let value = value.replace(['\r', '\n'], "");
         match &mut self.modal {
-            Some(Modal::Edit { value: field, .. }) => field.push_str(&value),
-            Some(Modal::Upload(upload)) => upload.files[upload.index].1.push_str(&value),
+            Some(Modal::Edit { editor, error, .. }) => {
+                editor.insert(&value);
+                *error = None;
+            }
+            Some(Modal::Upload(upload)) => upload.editor.insert(&value),
             _ => {}
         }
     }
@@ -1675,26 +1726,6 @@ pub fn keep_visible(scroll: &mut usize, cursor: usize, height: usize) {
     }
     if cursor >= scroll.saturating_add(height) {
         *scroll = cursor.saturating_sub(height - 1);
-    }
-}
-
-fn edit_value(event: KeyEvent, value: &mut String) {
-    let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
-    match event.code {
-        KeyCode::Char('u') if ctrl => value.clear(),
-        KeyCode::Char('v') if ctrl => {
-            #[cfg(windows)]
-            if let Ok(text) =
-                clipboard_win::get_clipboard::<String, _>(clipboard_win::formats::Unicode)
-            {
-                value.extend(text.chars().filter(|ch| !ch.is_control()));
-            }
-        }
-        KeyCode::Char(ch) if !ctrl || event.modifiers.contains(KeyModifiers::ALT) => value.push(ch),
-        KeyCode::Backspace => {
-            value.pop();
-        }
-        _ => {}
     }
 }
 
@@ -1771,6 +1802,8 @@ fn file_actions() -> Vec<(String, Action)> {
     [
         ("刷新  R", Refresh),
         ("跳转路径  G", Path),
+        ("后退  Alt+←", Back),
+        ("前进  Alt+→", Forward),
         ("上传文件  U", Upload),
         ("上传目录  Shift+U", UploadFolder),
         ("下载  D", Download),
@@ -1798,18 +1831,40 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     let mut app = App::new();
     app.refresh_ports();
+    let mut previous_size = None;
+    let mut dirty = true;
     loop {
         let size = terminal.size()?;
         let geometry = ui::geometry(size.into());
-        app.layout_size(geometry.size());
-        app.drain();
+        if previous_size != Some(size) {
+            app.layout_size(geometry.size());
+            if let Tab::Files(device) = app.active_tab().clone() {
+                if let Some(browser) = app.files.get_mut(&device) {
+                    let rows = geometry.file_rows().max(1);
+                    keep_visible(&mut browser.scroll, browser.cursor, rows);
+                    browser.scroll = browser
+                        .scroll
+                        .min(browser.entries.len().saturating_sub(rows));
+                    browser.tree_scroll = browser
+                        .tree_scroll
+                        .min(browser.tree().len().saturating_sub(rows));
+                }
+            }
+            previous_size = Some(size);
+            dirty = true;
+        }
+        dirty |= app.drain();
+        let scrcpy_count = app.scrcpy.len();
+        app.scrcpy.retain(|_, process| process.running());
+        dirty |= app.scrcpy.len() != scrcpy_count;
+        let tx = app.serial.tx;
         app.tick();
-        keep_visible(
-            &mut app.control_scroll,
-            app.control,
-            geometry.control_rows(),
-        );
-        terminal.draw(|frame| ui::render(frame, &app))?;
+        dirty |= app.serial.tx != tx;
+        if dirty {
+            ui::keep_sidebar_focus_visible(&mut app, geometry);
+            terminal.draw(|frame| ui::render(frame, &app))?;
+            dirty = false;
+        }
         if event::poll(Duration::from_millis(25))? {
             match event::read()? {
                 Event::Key(key) => app.key(key, geometry),
@@ -1822,6 +1877,7 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 }
                 _ => {}
             }
+            dirty = true;
         }
         if app.quitting {
             break;
@@ -1835,6 +1891,28 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
 mod tests {
     use super::*;
     use ratatui::{backend::TestBackend, layout::Rect, Terminal};
+
+    #[test]
+    fn a_rejected_form_keeps_its_value_and_explains_the_error() {
+        let mut app = App::new();
+        app.edit("远程 ADB 地址", "192.168.30.1:70000".into(), Field::Address);
+        app.modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(
+            &app.modal,
+            Some(Modal::Edit { editor, error: Some(_), .. }) if editor.text().ends_with("70000")
+        ));
+        app.modal_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert!(matches!(
+            &app.modal,
+            Some(Modal::Edit { error: Some(_), .. })
+        ));
+        app.modal_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        app.paste("192.168.30.1:5555".into());
+        assert!(matches!(
+            &app.modal,
+            Some(Modal::Edit { editor, error: None, .. }) if editor.text() == "192.168.30.1:5555"
+        ));
+    }
 
     #[test]
     fn clicking_outside_cancels_each_modal_without_activating_the_sidebar() {
@@ -1855,14 +1933,17 @@ mod tests {
             },
             Modal::Edit {
                 title: "远程 ADB 地址".into(),
-                value: "192.168.30.1:5555".into(),
+                editor: Editor::new("192.168.30.1:5555".into()),
                 field: Field::Address,
+                error: None,
             },
             Modal::Upload(UploadNames {
                 files: vec![(PathBuf::from("file.txt"), "新名称.txt".into())],
                 index: 0,
+                editor: Editor::new("新名称.txt".into()),
             }),
             Modal::Help,
+            Modal::Notice("读取设备文件失败".into()),
         ] {
             app.modal = Some(modal);
             app.mouse(click(14, 14), geometry);
@@ -1870,7 +1951,7 @@ mod tests {
                 app.modal.is_some(),
                 "clicks on the border stay in the modal"
             );
-            app.mouse(click(2, 2), geometry);
+            app.mouse(click(2, 3), geometry);
             assert!(app.modal.is_none());
             assert_eq!(app.control, 5, "outside click is consumed");
         }

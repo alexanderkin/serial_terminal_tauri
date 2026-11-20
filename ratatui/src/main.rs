@@ -10,6 +10,7 @@ mod windows_serial;
 
 mod app;
 mod backend;
+mod editor;
 mod files;
 #[cfg(test)]
 mod live_tests;
