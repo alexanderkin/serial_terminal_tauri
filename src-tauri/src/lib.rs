@@ -27,6 +27,7 @@ mod file_clipboard;
 mod file_dialog;
 #[cfg(windows)]
 mod file_drag;
+mod instruments;
 #[cfg(test)]
 mod serial_lifecycle_tests;
 use adb_server::{AdbServerManager, AdbServerPhase, AdbServerStatus};
@@ -1818,6 +1819,7 @@ fn cleanup_runtime_resources(serial_manager: &SerialManager, android_manager: &A
 }
 
 fn cleanup_app_resources(app: &AppHandle) {
+    app.state::<instruments::InstrumentManager>().shutdown();
     app.state::<device_files::FileManager>().shutdown();
     #[cfg(windows)]
     file_clipboard::shutdown();
@@ -1832,6 +1834,7 @@ pub fn run() {
         .manage(SerialManager::default())
         .manage(AndroidManager::default())
         .manage(device_files::FileManager::default())
+        .manage(instruments::InstrumentManager::default())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let app = app.handle().clone();
@@ -1844,6 +1847,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_fonts,
             list_ports,
+            instruments::instrument_resources,
+            instruments::instrument_connect,
+            instruments::instrument_disconnect,
+            instruments::instrument_power,
+            instruments::instrument_wave,
             connect,
             disconnect,
             write_text,

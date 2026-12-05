@@ -1,0 +1,301 @@
+.instrument-panel {
+  padding: 0;
+  background: var(--terminal);
+}
+
+.instrument-tab .terminal-tab-label {
+  grid-column: 1 / -1;
+}
+
+#instrument-host,
+.instruments {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.instruments {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  overflow: hidden;
+  color-scheme: dark;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.instrument-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-2) var(--terminal);
+  gap: 12px;
+  padding: clamp(10px, 2vw, 24px);
+  container-type: inline-size;
+}
+
+.instrument-wave-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.instrument-header,
+.instrument-heading,
+.instrument-actions,
+.instrument-segments {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.instrument-header,
+.instrument-heading {
+  justify-content: space-between;
+}
+
+.instrument-header h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 650;
+}
+
+.instrument-segments {
+  flex-wrap: nowrap;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--mantle);
+}
+
+.instrument-segments button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 27px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.instrument-segments button:hover:not(:disabled),
+.instrument-segments button[aria-pressed="true"] {
+  border-color: var(--border);
+  background: var(--surface-0);
+  color: var(--text);
+}
+
+.instrument-segments .small-dot,
+.instrument-status .small-dot {
+  flex: 0 0 7px;
+  width: 7px;
+  min-width: 7px;
+  height: 7px;
+}
+
+.instrument-card {
+  min-width: 0;
+  margin: 0;
+  padding: 13px 15px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--mantle);
+}
+
+.instrument-heading {
+  margin-bottom: 11px;
+}
+
+.instrument-heading h2,
+.instrument-card legend,
+.instrument-card summary {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.instrument-card legend {
+  padding: 0 6px;
+}
+
+.instrument-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.instrument-output-on {
+  color: var(--success);
+}
+
+.instrument-connection {
+  display: grid;
+  grid-template-columns: minmax(75px, 1.35fr) repeat(3, minmax(60px, 1fr)) auto;
+  align-items: end;
+  gap: 9px;
+}
+
+.instrument-usb-connection {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.instrument-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  align-items: end;
+  gap: 9px 12px;
+}
+
+.instrument-wave-select {
+  margin-bottom: 12px;
+}
+
+.instrument-field {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.instrument-field .text-input {
+  min-width: 0;
+  height: clamp(30px, calc(40px * var(--ui-scale)), 40px);
+  color: var(--text);
+  font: 13px Consolas, "Microsoft YaHei UI", monospace;
+}
+
+.instrument-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.instrument-value input {
+  flex: 1;
+}
+
+.instrument-value input[readonly] {
+  color: var(--muted);
+}
+
+.instrument-value > span {
+  min-width: 25px;
+  text-align: center;
+}
+
+.instruments button.secondary-button {
+  height: 32px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.instruments .instrument-primary {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
+  background: color-mix(in srgb, var(--accent) 20%, var(--surface-0));
+  color: var(--text);
+}
+
+.instrument-settings > .instrument-actions,
+.instrument-inner-fieldset > .instrument-actions {
+  margin-top: 12px;
+  justify-content: flex-end;
+}
+
+.instrument-id {
+  margin-top: 8px;
+  overflow: hidden;
+  color: var(--text);
+  font: 12px Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instrument-note {
+  margin: 8px 0 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.instrument-message {
+  margin: 0 clamp(10px, 2vw, 24px) 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--mantle);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.instrument-message:empty {
+  display: none;
+}
+
+.instrument-message.error-text,
+.instrument-fault {
+  color: var(--danger);
+}
+
+.instrument-measurements {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 11px 0 0;
+}
+
+.instrument-measurements > div {
+  min-width: 0;
+  padding: 9px;
+  border-radius: 6px;
+  background: var(--terminal);
+}
+
+.instrument-measurements dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.instrument-measurements dd {
+  margin: 4px 0 0;
+  font: 16px Consolas, "Microsoft YaHei UI", monospace;
+  overflow-wrap: anywhere;
+}
+
+.instrument-measurements small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+@container (min-width: 980px) {
+  .instrument-wave-layout {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 560px) {
+  .instrument-connection:not(.instrument-usb-connection) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .instrument-connection:not(.instrument-usb-connection) > .instrument-actions {
+    grid-column: 1 / -1;
+  }
+  .instrument-measurements {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 340px) {
+  .instrument-usb-connection {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1,0 +1,38 @@
+[
+  {"id":"AM","command":"AM","label":"AM · 调幅","signal":"wave","carrier":"periodic","parameters":[
+    {"key":"depth","label":"调制深度","command":"DEPth","unit":"percent","min":0,"max":100}
+  ]},
+  {"id":"FM","command":"FM","label":"FM · 调频","signal":"wave","carrier":"periodic","parameters":[
+    {"key":"deviation","label":"频率偏差","command":"DEViation","unit":"hz","min":0}
+  ]},
+  {"id":"PM","command":"PM","label":"PM · 调相","signal":"wave","carrier":"periodic","parameters":[
+    {"key":"deviation","label":"相位偏差","command":"DEViation","unit":"degrees","min":0,"max":180}
+  ]},
+  {"id":"PWM","command":"PWM","label":"PWM · 脉宽调制","signal":"wave","carrier":"pulse","parameters":[
+    {"key":"deviation","label":"占空比偏差","command":"DEViation:DCYCle","unit":"percent","min":0,"max":99}
+  ]},
+  {"id":"ASK","command":"ASKey","label":"ASK · 幅移键控","signal":"key","carrier":"periodic","parameters":[
+    {"key":"amplitude","label":"键控幅度","command":"AMPLitude","unit":"vpp","min":0}
+  ]},
+  {"id":"FSK","command":"FSKey","label":"FSK · 频移键控","signal":"key","carrier":"periodic","parameters":[
+    {"key":"hop","label":"跳变频率","command":"FREQuency","unit":"hz","min":0.000001}
+  ]},
+  {"id":"3FSK","command":"3FSKey","label":"3FSK · 三进制频移","signal":"local_key","carrier":"periodic","parameters":[
+    {"key":"hop1","label":"跳频 1","command":"FREQuency","index":1,"unit":"hz","min":0.000001},
+    {"key":"hop2","label":"跳频 2","command":"FREQuency","index":2,"unit":"hz","min":0.000001}
+  ]},
+  {"id":"4FSK","command":"4FSKey","label":"4FSK · 四进制频移","signal":"local_key","carrier":"periodic","parameters":[
+    {"key":"hop1","label":"跳频 1","command":"FREQuency","index":1,"unit":"hz","min":0.000001},
+    {"key":"hop2","label":"跳频 2","command":"FREQuency","index":2,"unit":"hz","min":0.000001},
+    {"key":"hop3","label":"跳频 3","command":"FREQuency","index":3,"unit":"hz","min":0.000001}
+  ]},
+  {"id":"PSK","command":"PSKey","label":"PSK · 相移键控","signal":"key","carrier":"periodic","parameters":[
+    {"key":"deviation","label":"键控相位差","command":"DEViation","unit":"degrees","min":0,"max":180}
+  ]},
+  {"id":"BPSK","command":"BPSKey","label":"BPSK · 二相相移","signal":"local_key","carrier":"periodic","parameters":[
+    {"key":"phase","label":"相位差","command":"PHASe","unit":"degrees","min":0,"max":180}
+  ]},
+  {"id":"OSK","command":"OSKey","label":"OSK · 振荡键控","signal":"local_key","carrier":"sine","parameters":[
+    {"key":"time","label":"振荡周期","command":"TIME","unit":"seconds","min":0.000000001}
+  ]}
+]

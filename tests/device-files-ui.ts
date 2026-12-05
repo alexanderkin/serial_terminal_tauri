@@ -37,6 +37,15 @@ let mockSerialColumns = 0;
 let mockAdbColumns = 0;
 let serialSizeSyncDelay = 0;
 let serialSizeSyncInFlight = 0;
+const instrumentReads = [0, 0];
+const mockWaveResource = "USB0::0x5345::0x1235::TEST::INSTR";
+let mockPowerOutput = false;
+const mockWaveOutputs = [false, true];
+const mockWaveShapes = ["SIN", "SIN"];
+let rejectNextWaveShape = false;
+let mockHarmonicOrder = 4;
+let mockWaveOffset = 0;
+const mockModulation = { mode: "AM", enabled: false, source: "INT", shape: "SQU", rate: 1000, parameters: { depth: 40 }, unread: [] };
 const promptPrefix = "$ ls /data/";
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 localStorage.setItem("serial-terminal-settings-v1", JSON.stringify({ selectedAdbDevice: "TEST-A" }));
@@ -45,6 +54,58 @@ mockIPC(async (command, args: any = {}) => {
   calls.push({ command, args: structuredClone(args) });
   if (command === "list_fonts") return ["Consolas", "Cascadia Mono"];
   if (command === "list_ports") return ["COM5"];
+  if (command === "instrument_resources") return args.kind === "wave" ? [mockWaveResource] : ["COM5", "COM6"];
+  if (command === "instrument_connect") return args.config.kind === "power" ? "OWON,SPE6103,TEST,firmware" : "OWON,XDG3252,TEST,firmware";
+  if (command === "instrument_power") {
+    if (args.request.op === "output") mockPowerOutput = args.request.enabled;
+    return { voltage: 12, current: 1, ovp: 13, ocp: 1.5, output: mockPowerOutput, measurement: null };
+  }
+  if (command === "instrument_wave") {
+    const { op, mode, changes, enabled } = args.request;
+    if (op === "align_phase") return { kind: "phase_aligned" };
+    const mockHarmonic = (index: number) => ({ index, harmonic_type: "EVEN", order: mockHarmonicOrder, amplitude: null, phase: 0, unread: [`SOUR2:HARM:AMPL? ${index}`] });
+    if (op === "read_harmonic") return { kind: "harmonic", data: mockHarmonic(args.request.index) };
+    if (op === "read_modulation") {
+      assert(mode === "AM", "selecting AM reads its parameters");
+      return { kind: "modulation", data: mockModulation };
+    }
+    if (op === "set_modulation") {
+      assert(mode === "AM" && args.channel === 2, "modulation targets the selected channel");
+      assert(changes.parameters.depth === 60 && changes.shape === undefined, "modulation changes are scoped to edited parameters");
+      mockModulation.parameters.depth = changes.parameters.depth;
+      return { kind: "modulation", data: mockModulation };
+    }
+    if (op === "modulation_output") {
+      mockModulation.enabled = enabled;
+      return { kind: "modulation", data: enabled ? mockModulation : { ...mockModulation, mode: null } };
+    }
+    const channel: number = args.channel;
+    assert(channel === 1 || channel === 2, "read uses a valid channel");
+    if (op === "output") {
+      mockWaveOutputs[channel - 1] = enabled;
+    } else if (op === "set" && changes.shape) {
+      assert(channel === 2 && Object.keys(changes).length === 1, "selecting a waveform writes only its shape on CH2");
+      if (!rejectNextWaveShape) mockWaveShapes[channel - 1] = changes.shape;
+      rejectNextWaveShape = false;
+    } else if (op === "set") {
+      assert(channel === 2 && changes.offset === 0.125 && changes.shape === undefined, "harmonic editing applies the base offset without changing the waveform");
+      assert(args.request.harmonic.index === 2 && args.request.harmonic.changes.order === 5, "the same request contains harmonic settings");
+      mockWaveOffset = changes.offset;
+      mockHarmonicOrder = args.request.harmonic.changes.order;
+    } else {
+      assert(op === "read", "channel navigation is read-only");
+      instrumentReads[channel - 1]++;
+    }
+    const frequency = channel * 1000 + instrumentReads[channel - 1];
+    await delay(40);
+    const shape = mockWaveShapes[channel - 1];
+    const index = args.request.harmonic?.index ?? args.request.harmonic_index;
+    return { kind: "state", data: { shape, output: mockWaveOutputs[channel - 1], frequency, phase: null,
+      amplitude: 2, offset: mockWaveOffset, ohms: 50, high_z: false, unread: [`SOUR${channel}:PHAS?`],
+      ...(shape === "RAMP" ? { symmetry: 45 } : {}),
+      ...(shape === "PULS" ? { width_ns: 100, rise_ns: 10, fall_ns: 12, duty: 25 } : {}),
+      harmonic: index == null ? null : mockHarmonic(index) } };
+  }
   if (command === "start_adb_shell") {
     mockAdbColumns = args.size.cols;
     return { device_id: args.deviceId, shell_id: 1 };
@@ -222,6 +283,142 @@ function submitName(name: string): void {
   input.dispatchEvent(new Event("input", { bubbles: true }));
   document.querySelector<HTMLFormElement>("#device-files-dialog")!.requestSubmit();
 }
+
+document.querySelector("#run-instrument-tests")!.addEventListener("click", async () => {
+  const result = document.querySelector("#ui-test-result")!;
+  const run = document.querySelector<HTMLButtonElement>("#run-instrument-tests")!;
+  const picker = (id: string) => `[data-picker-id="${id}"]`;
+  const option = (value: string) => `#picker-portal [data-picker-value="${value}"]`;
+  const frequency = () => document.querySelector<HTMLInputElement>('.instruments input[name="frequency"]')?.value;
+  const outputToggle = '[data-command="output-toggle"]';
+  const modulationToggle = '[data-command="modulation-toggle"]';
+  const buttonReady = (selector: string, label: string) => {
+    const button = document.querySelector<HTMLButtonElement>(selector);
+    return button?.textContent?.trim() === label && !button.matches(":disabled");
+  };
+  run.disabled = true;
+  try {
+    click('[data-terminal-tab-id="instruments"]');
+    await waitFor(() => document.querySelector(picker("instrument-address"))?.getAttribute("title") === "COM5", "serial scan");
+    click(picker("instrument-address"));
+    const trigger = document.querySelector(picker("instrument-address"))!;
+    const menu = document.querySelector("#picker-portal")!;
+    assert(trigger.classList.contains("picker-button") && menu.classList.contains("picker-menu"), "instrument uses sidebar picker classes");
+    assert(Math.abs(trigger.getBoundingClientRect().width - menu.getBoundingClientRect().width) < 1, "picker popup matches the field width");
+    click(option("COM6"));
+    assert(document.querySelector(picker("instrument-address"))?.getAttribute("title") === "COM6", "choosing a serial port updates the trigger");
+    assert(!document.querySelector("#picker-portal"), "selection closes the shared popup");
+    click('[data-command="connection"]');
+    await waitFor(() => buttonReady(outputToggle, "开启输出"), "power output ready");
+    click(outputToggle);
+    await waitFor(() => mockPowerOutput && buttonReady(outputToggle, "关闭输出"), "single power button turns on");
+    click(outputToggle);
+    await waitFor(() => !mockPowerOutput && buttonReady(outputToggle, "开启输出"), "single power button turns off");
+    click('[data-command="wave"]');
+    await waitFor(() => document.querySelector(picker("instrument-address"))?.getAttribute("title") === mockWaveResource, "USBTMC scan");
+    click('[data-command="connection"]');
+    await waitFor(() => frequency() === "1001", "connection reads CH1");
+    click('[data-command="channel-2"]');
+    await waitFor(() => frequency() === "2001", "first switch reads CH2");
+    click('[data-command="channel-1"]');
+    await waitFor(() => frequency() === "1002", "return to CH1 reads updated values");
+
+    click(picker("instrument-wave_family"));
+    const nextChannel = document.querySelector<HTMLButtonElement>('[data-command="channel-2"]')!;
+    nextChannel.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    assert(nextChannel.isConnected, "dismissing a dropdown retains the clicked control");
+    nextChannel.click();
+    await waitFor(() => frequency() === "2002", "return to CH2 reads updated values");
+    assert(!!document.querySelector('.instrument-note[title="SOUR2:PHAS?"]'), "partial readback is marked without hiding frequency");
+    await waitFor(() => buttonReady(outputToggle, "关闭输出"), "CH2 output is on");
+    click(outputToggle);
+    await waitFor(() => !mockWaveOutputs[1] && buttonReady(outputToggle, "开启输出"), "single wave button turns off");
+    click(outputToggle);
+    await waitFor(() => mockWaveOutputs[1] && buttonReady(outputToggle, "关闭输出"), "single wave button turns on");
+    assert(mockWaveOutputs[0] === false, "toggling CH2 leaves CH1 off");
+    assert(instrumentReads.every(count => count === 2), "channel navigation queries both channels twice");
+    const waveType = () => document.querySelector(picker("instrument-wave_family"))?.getAttribute("title");
+    const field = (name: string, scope = "wave") => document.querySelector<HTMLInputElement>(`input[data-scope="${scope}"][name="${name}"]`);
+    const selectShape = (shape: string) => {
+      click(picker("instrument-wave_family"));
+      click(option(shape));
+    };
+    selectShape("RAMP");
+    assert(waveType() === "锯齿波" && field("symmetry")?.value === "" && !field("width_ns"), "ramp shows symmetry immediately");
+    await waitFor(() => field("symmetry")?.value === "45", "selecting ramp reads symmetry automatically");
+    rejectNextWaveShape = true;
+    selectShape("PULS");
+    assert(waveType() === "脉冲波" && field("width_ns")?.value === "" && field("rise_ns") && field("fall_ns")
+      && !field("symmetry"), "pulse fields are shown immediately without stale ramp data");
+    await waitFor(() => document.querySelector(".instrument-message")?.textContent?.includes("仪器未确认切换波形") === true,
+      "a mismatch is reported without replacing the selected form");
+    assert(waveType() === "脉冲波" && field("width_ns")?.value === "", "unconfirmed readback does not fill fields from the previous waveform");
+    selectShape("PULS");
+    await waitFor(() => field("width_ns")?.value === "100" && field("duty")?.value === "25"
+      && field("rise_ns")?.value === "10" && field("fall_ns")?.value === "12", "selecting pulse reads width, duty and both edges automatically");
+    const requestCount = calls.length;
+    click('[data-command="read"]');
+    await waitFor(() => frequency() === "2003", "manual read refreshes the active waveform");
+    assert(waveType() === "脉冲波" && field("width_ns")?.value === "100", "read keeps the active pulse fields");
+    assert(calls.slice(requestCount).filter(call => call.command === "instrument_wave").every(call => call.args.request.op === "read"), "read never writes waveform settings");
+    mockWaveShapes[1] = "SIN";
+    click('[data-command="read"]');
+    await waitFor(() => waveType() === "正弦波" && !field("width_ns"), "read follows a waveform changed on the instrument");
+    click(picker("instrument-wave_family"));
+    assert(!document.querySelector(option("DC")), "DC is not a top-level waveform");
+    click(option("ARB"));
+    assert(mockWaveShapes[1] === "SIN", "opening the arbitrary waveform family waits for a specific shape");
+    click(picker("instrument-shape"));
+    click(option("DC"));
+    assert(frequency() === undefined, "DC does not expose frequency");
+    await waitFor(() => field("offset")?.value === "0", "selecting DC reads its offset");
+    selectShape("SIN");
+    await waitFor(() => frequency() === "2004", "restore a sine carrier");
+    selectShape("HARM");
+    await waitFor(() => field("order", "harmonic")?.value === "4", "harmonic fields embedded in waveform");
+    assert(field("order", "harmonic")?.parentElement?.parentElement?.parentElement === field("offset")?.parentElement?.parentElement?.parentElement,
+      "harmonic and base parameters share one grid");
+    field("order", "harmonic")!.value = "5";
+    field("order", "harmonic")!.dispatchEvent(new Event("input", { bubbles: true }));
+    field("offset")!.value = "0.125";
+    field("offset")!.dispatchEvent(new Event("input", { bubbles: true }));
+    click('[data-command="apply"]');
+    await waitFor(() => mockHarmonicOrder === 5 && field("order", "harmonic")?.value === "5"
+      && document.querySelector(".instrument-message")?.textContent?.includes("已回读通道参数") === true, "one apply writes and reads both");
+    selectShape("PULS");
+    assert(document.querySelector(picker("instrument-pulse_by")), "waveform selection reveals matching controls");
+    await waitFor(() => field("width_ns")?.value === "100", "pulse settings have been read back");
+    click(picker("instrument-pulse_by"));
+    click(option("duty"));
+    assert(field("duty")?.readOnly === false && field("width_ns")?.readOnly === true, "both pulse values remain visible");
+    click(picker("instrument-modulation_mode"));
+    click(option("AM"));
+    const depth = () => document.querySelector<HTMLInputElement>('.instruments input[data-scope="modulation"][name="depth"]');
+    await waitFor(() => depth()?.value === "40", "read AM independently");
+    assert(document.querySelector(picker("instrument-wave_family"))?.getAttribute("title") === "脉冲波", "reading modulation keeps carrier draft");
+    depth()!.value = "60";
+    depth()!.dispatchEvent(new Event("input", { bubbles: true }));
+    click('[data-command="apply_modulation"]');
+    await waitFor(() => mockModulation.parameters.depth === 60 && depth()?.value === "60"
+      && buttonReady(modulationToggle, "开启调制"), "apply AM settings");
+    assert(!mockModulation.enabled, "applying parameters does not enable modulation");
+    click(modulationToggle);
+    await waitFor(() => mockModulation.enabled && buttonReady(modulationToggle, "关闭调制"), "single modulation button turns on");
+    click(modulationToggle);
+    await waitFor(() => !mockModulation.enabled && buttonReady(modulationToggle, "开启调制"), "single modulation button turns off");
+    assert(document.querySelector(picker("instrument-wave_family"))?.getAttribute("title") === "脉冲波", "modulation settings keep carrier draft");
+    click('[data-command="align_phase"]');
+    await waitFor(() => document.querySelector(".instrument-message")?.textContent?.includes("相位对齐指令") === true, "phase alignment feedback");
+    assert(calls.filter(call => call.command === "instrument_wave" && call.args.request.op === "align_phase").length === 1, "phase alignment is sent once");
+    assert(document.querySelector(picker("instrument-wave_family"))?.getAttribute("title") === "脉冲波", "phase alignment keeps pending waveform edits");
+    result.textContent = "PASS：选择波形立即显示对应字段并自动回读，手动回读不发写入指令，谐波与基础波形一起应用";
+  } catch (error) {
+    result.textContent = `FAIL：${String(error)}`;
+    console.error(error);
+  } finally {
+    run.disabled = false;
+  }
+});
 
 document.querySelector("#run-ui-tests")!.addEventListener("click", async () => {
   const result = document.querySelector("#ui-test-result")!;

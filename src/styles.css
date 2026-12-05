@@ -766,9 +766,15 @@ button:focus-visible,
 }
 
 .picker-option:hover,
+.picker-option:focus-visible,
 .picker-option.active {
   background: var(--selection);
   color: #ffffff;
+}
+
+.picker-option:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .picker-option:hover .picker-option-detail,

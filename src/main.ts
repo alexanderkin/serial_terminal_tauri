@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { DeviceFiles } from "./device-files";
+import { InstrumentsPanel, instrumentsTabId, isInstrumentPicker, type InstrumentPickerId } from "./instruments";
 import "./device-files.css";
 import "@xterm/xterm/css/xterm.css";
 
@@ -17,7 +18,8 @@ type PickerId =
   | "stopBits"
   | "font"
   | "adbDevice"
-  | "scrcpyCodec";
+  | "scrcpyCodec"
+  | InstrumentPickerId;
 type ScrcpyVideoCodec = "h264" | "h265";
 type TerminalContextMenuAction = "copy" | "paste" | "clear" | "serial-size-auto";
 type TerminalSessionKind = "serial" | "adbShell";
@@ -305,9 +307,19 @@ const deviceFiles = new DeviceFiles({
   render: renderApp,
   online: (deviceId) => state.adbDevices.some(device => device.id === deviceId && device.state === "device"),
 });
+const instruments = new InstrumentsPanel({
+  renderPicker,
+  dismissPicker: () => {
+    if (state.activePicker && isInstrumentPicker(state.activePicker)) closePicker();
+  },
+});
 
 function renderApp(): void {
   const locked = state.mode === "connected" || state.mode === "connecting";
+  const instrumentActive = state.activeTerminalId === instrumentsTabId;
+  if (!instrumentActive && state.activePicker && isInstrumentPicker(state.activePicker)) {
+    closePicker();
+  }
   const serialConnectionDetail = connectionDetailText();
   captureSidebarScroll();
   deviceFiles.capture();
@@ -429,8 +441,8 @@ function renderApp(): void {
           </section>
         </aside>
 
-        <section class="terminal-panel ${deviceFiles.has(state.activeTerminalId) ? "device-files-panel" : ""}">
-          ${deviceFiles.has(state.activeTerminalId) ? deviceFiles.render(state.activeTerminalId) : '<div id="terminal-host" class="terminal-host"></div>'}
+        <section class="terminal-panel ${instrumentActive ? "instrument-panel" : deviceFiles.has(state.activeTerminalId) ? "device-files-panel" : ""}">
+          ${instrumentActive ? '<div id="instrument-host"></div>' : deviceFiles.has(state.activeTerminalId) ? deviceFiles.render(state.activeTerminalId) : '<div id="terminal-host" class="terminal-host"></div>'}
         </section>
       </main>
       ${renderTerminalContextMenu()}
@@ -442,6 +454,8 @@ function renderApp(): void {
   bindChromeEvents();
   deviceFiles.bind();
   attachTerminal();
+  const instrumentHost = document.getElementById("instrument-host");
+  if (instrumentHost) instruments.mount(instrumentHost);
   updateStats();
   restoreSidebarScroll();
 }
@@ -685,16 +699,21 @@ function terminalTheme(): NonNullable<ConstructorParameters<typeof Terminal>[0]>
 }
 
 function renderTerminalTabs(): string {
+  const instrumentActive = state.activeTerminalId === instrumentsTabId;
   return `
-    <div class="terminal-tabs" role="tablist" aria-label="终端标签">
+    <div class="terminal-tabs" role="tablist" aria-label="工作区标签">
       ${Array.from(terminalSessions.values()).map(renderTerminalTab).join("")}
+      <button class="terminal-tab instrument-tab ${instrumentActive ? "active" : ""}" type="button" role="tab"
+        aria-selected="${instrumentActive}" data-terminal-tab-id="${instrumentsTabId}">
+        <span class="terminal-tab-label">仪器控制</span>
+      </button>
       ${deviceFiles.renderTabs()}
     </div>
   `;
 }
 
 function renderTopbarStats(): string {
-  if (deviceFiles.has(state.activeTerminalId) || activeTerminalSession().kind !== "serial") {
+  if (state.activeTerminalId !== serialTerminalId) {
     return `<div class="topbar-actions" aria-hidden="true"></div>`;
   }
 
@@ -763,11 +782,12 @@ function bindTerminalTabEvents(): void {
 }
 
 function activateTerminalTab(id: string): void {
-  if (!terminalSessions.has(id) && !deviceFiles.has(id)) {
+  if (id !== instrumentsTabId && !terminalSessions.has(id) && !deviceFiles.has(id)) {
     return;
   }
 
   state.activeTerminalId = id;
+  closePicker();
   closeTerminalContextMenu();
   renderApp();
 }
@@ -781,7 +801,7 @@ function activeTerminal(): Terminal {
 }
 
 function focusActiveTerminal(): void {
-  if (deviceFiles.has(state.activeTerminalId)) return;
+  if (!terminalSessions.has(state.activeTerminalId)) return;
   activeTerminal().focus();
 }
 
@@ -899,7 +919,6 @@ function bindChromeEvents(): void {
     });
   });
 
-  bindPickerEvents();
   bindAndroidEvents();
   bindTerminalTabEvents();
 
@@ -1183,14 +1202,15 @@ async function updateWindowMaximizeIcon(): Promise<void> {
   }
 }
 
-function renderPicker(id: PickerId, label: string, disabled: boolean): string {
+function renderPicker(id: PickerId, label: string, disabled: boolean, fieldLabel?: string): string {
   return `
     <div class="picker-anchor">
-      <button class="picker-button" data-picker-id="${id}" type="button" title="${escapeAttribute(label)}" aria-haspopup="listbox" aria-expanded="${
+      <button class="picker-button" data-picker-id="${id}" type="button" title="${escapeAttribute(label)}"
+        ${fieldLabel ? `aria-label="${escapeAttribute(`${fieldLabel} ${label}`)}"` : ""} aria-haspopup="listbox" aria-expanded="${
         state.activePicker === id ? "true" : "false"
       }" ${disabled ? "disabled" : ""}>
         <span>${escapeHtml(label)}</span>
-        <span class="picker-chevron">▼</span>
+        <span class="picker-chevron" aria-hidden="true">▼</span>
       </button>
     </div>
   `;
@@ -1226,7 +1246,7 @@ function renderPickerOptions(): string {
       const title = pickerOptionTitle(option);
       return `<button type="button" class="picker-option${
           isPickerOptionActive(option) ? " active" : ""
-        }" data-picker-value="${escapeAttribute(option.value)}" title="${escapeAttribute(title)}" role="option" aria-selected="${
+        }" data-picker-value="${escapeAttribute(option.value)}" title="${escapeAttribute(title)}" role="option" tabindex="-1" aria-selected="${
           isPickerOptionActive(option) ? "true" : "false"
         }">
           ${option.status ? `<span class="picker-status-dot ${adbStatusTone(option.status)}"></span>` : ""}
@@ -1241,48 +1261,41 @@ function pickerOptionTitle(option: PickerOption): string {
   return option.detail ? `${option.label} · ${option.detail}` : option.label;
 }
 
-function bindPickerEvents(): void {
-  document.querySelectorAll<HTMLButtonElement>("[data-picker-id]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const pickerId = button.dataset.pickerId as PickerId | undefined;
-      if (pickerId) {
-        togglePicker(pickerId, button);
-      }
-    });
-  });
-
-  bindPickerOptionButtons();
-}
-
-function bindPickerOptionButtons(): void {
-  document.querySelectorAll<HTMLButtonElement>(".picker-option").forEach((button) => {
-    button.addEventListener("click", () => {
-      const value = button.dataset.pickerValue;
-      if (value && state.activePicker) {
-        selectPickerOption(state.activePicker, value);
-      }
-    });
-  });
-}
-
 function togglePicker(id: PickerId, button: HTMLElement): void {
   if (state.activePicker === id) {
     closePicker();
-    renderApp();
     return;
   }
 
+  closePicker();
   state.activePicker = id;
   state.pickerPosition = calculatePickerPosition(button, pickerOptions(id).length);
-  renderApp();
+  button.setAttribute("aria-expanded", "true");
+  app.querySelector(".app-shell")?.insertAdjacentHTML("beforeend", renderPickerPortal());
+  (app.querySelector<HTMLButtonElement>(".picker-option.active")
+    ?? app.querySelector<HTMLButtonElement>(".picker-option"))?.focus();
 }
 
 function closePicker(): void {
+  if (state.activePicker) {
+    pickerTrigger(state.activePicker)?.setAttribute("aria-expanded", "false");
+    app.querySelector("#picker-portal")?.remove();
+  }
   state.activePicker = null;
   state.pickerPosition = null;
 }
 
+function pickerTrigger(id: PickerId): HTMLButtonElement | null {
+  return app.querySelector<HTMLButtonElement>(`[data-picker-id="${id}"]`);
+}
+
 function selectPickerOption(id: PickerId, value: string): void {
+  if (isInstrumentPicker(id)) {
+    closePicker();
+    instruments.selectPickerOption(id, value);
+    pickerTrigger(id)?.focus({ preventScroll: true });
+    return;
+  }
   if (id === "port") {
     state.config.port_name = value;
   } else if (id === "baud") {
@@ -1356,6 +1369,9 @@ function pickerLabel(id: PickerId): string {
 }
 
 function pickerOptions(id: PickerId): PickerOption[] {
+  if (isInstrumentPicker(id)) {
+    return instruments.pickerOptions(id);
+  }
   if (id === "port") {
     return state.ports.map((port) => ({ label: port, value: port }));
   }
@@ -1409,6 +1425,9 @@ function pickerOptions(id: PickerId): PickerOption[] {
 }
 
 function isPickerOptionActive(option: PickerOption): boolean {
+  if (state.activePicker && isInstrumentPicker(state.activePicker)) {
+    return option.value === instruments.pickerValue(state.activePicker);
+  }
   if (state.activePicker === "port") {
     return option.value === state.config.port_name;
   }
@@ -1438,7 +1457,7 @@ function calculatePickerPosition(button: HTMLElement, optionCount: number): Drop
   const scale = currentScale();
   const margin = 8;
   const gap = 6;
-  const rowHeight = 34 * scale;
+  const rowHeight = clamp(34 * scale, 28, 34);
   const menuPadding = 8 * scale;
   const desiredHeight = Math.min(Math.max(optionCount, 1), 8) * rowHeight + menuPadding;
   const width = Math.min(rect.width, window.innerWidth - margin * 2);
@@ -2135,7 +2154,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function queueFit(): void {
-  if (deviceFiles.has(state.activeTerminalId)) return;
+  if (!terminalSessions.has(state.activeTerminalId)) return;
   if (fitQueued) {
     return;
   }
@@ -2143,7 +2162,7 @@ function queueFit(): void {
   fitQueued = true;
   requestAnimationFrame(() => {
     fitQueued = false;
-    if (deviceFiles.has(state.activeTerminalId)) return;
+    if (!terminalSessions.has(state.activeTerminalId)) return;
     try {
       const previousCols = terminal.cols;
       activeTerminalSession().fitAddon.fit();
@@ -3049,6 +3068,49 @@ document.addEventListener("contextmenu", (event) => {
   event.preventDefault();
 }, { capture: true });
 
+app.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) return;
+  const option = event.target.closest<HTMLButtonElement>("#picker-portal [data-picker-value]");
+  if (option && state.activePicker && option.dataset.pickerValue !== undefined) {
+    selectPickerOption(state.activePicker, option.dataset.pickerValue);
+    return;
+  }
+  const trigger = event.target.closest<HTMLButtonElement>("[data-picker-id]");
+  if (trigger && !trigger.matches(":disabled")) togglePicker(trigger.dataset.pickerId as PickerId, trigger);
+});
+
+app.addEventListener("keydown", (event) => {
+  if (!(event.target instanceof HTMLButtonElement)) return;
+  const triggerId = event.target.dataset.pickerId as PickerId | undefined;
+  if (triggerId && !event.target.matches(":disabled") && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+    event.preventDefault();
+    if (state.activePicker !== triggerId) togglePicker(triggerId, event.target);
+    return;
+  }
+  if (!state.activePicker || !event.target.matches(".picker-option")) return;
+  if (event.key === "Tab") {
+    const trigger = pickerTrigger(state.activePicker);
+    closePicker();
+    trigger?.focus({ preventScroll: true });
+    return;
+  }
+  const options = [...app.querySelectorAll<HTMLButtonElement>(".picker-option")];
+  const index = options.indexOf(event.target);
+  const next = event.key === "ArrowDown" ? Math.min(index + 1, options.length - 1)
+    : event.key === "ArrowUp" ? Math.max(0, index - 1)
+      : event.key === "Home" ? 0
+        : event.key === "End" ? options.length - 1 : -1;
+  if (next < 0) return;
+  event.preventDefault();
+  options[next]?.focus();
+});
+
+app.addEventListener("scroll", (event) => {
+  if (!state.activePicker || !(event.target instanceof Element)) return;
+  const trigger = pickerTrigger(state.activePicker);
+  if (trigger && event.target.contains(trigger)) closePicker();
+}, true);
+
 document.addEventListener("pointerdown", (event) => {
   const target = event.target;
   let shouldRender = false;
@@ -3057,16 +3119,8 @@ document.addEventListener("pointerdown", (event) => {
     shouldRender = closeTerminalContextMenu();
   }
 
-  if (state.activePicker) {
-    if (target instanceof Element && (target.closest(".picker-anchor") || target.closest("#picker-portal"))) {
-      if (shouldRender) {
-        renderApp();
-      }
-      return;
-    }
-
+  if (state.activePicker && !(target instanceof Element && target.closest(".picker-anchor, #picker-portal"))) {
     closePicker();
-    shouldRender = true;
   }
 
   if (shouldRender) {
@@ -3079,11 +3133,13 @@ document.addEventListener("keydown", (event) => {
     return;
   }
 
-  let shouldRender = closeTerminalContextMenu();
+  const shouldRender = closeTerminalContextMenu();
 
   if (state.activePicker) {
+    const trigger = pickerTrigger(state.activePicker);
     closePicker();
-    shouldRender = true;
+    trigger?.focus({ preventScroll: true });
+    event.preventDefault();
   }
 
   if (shouldRender) {

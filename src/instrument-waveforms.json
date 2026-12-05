@@ -1,0 +1,20 @@
+[
+  "AbsSine", "AbsSineHalf", "AmpALT", "AttALT", "GaussPulse", "NegRamp", "NPulse", "PPulse",
+  "SineTra", "SineVer", "StairDn", "StairUD", "StairUp", "Trapezia", "Heart", "Cardiac",
+  "LFPulse", "Tens1", "Tens2", "Tens3", "EOG", "EEG", "Pulseilogram", "ResSpeed", "Ignition",
+  "TP2A", "ISP", "VR", "TP1", "TP2B", "P4", "TP5A", "TP5B", "SCR", "Surge", "Airy",
+  "Besselj", "Bessely", "Cauchy", "X^3", "Erf", "Erfc", "ErfcInv", "ErfInv", "Dirichlet",
+  "ExpFall", "ExpRise", "Laguerre", "Laplace", "Legend", "Gauss", "HaverSine", "Log",
+  "LogNormal", "Lorentz", "Maxwell", "Rayleigh", "Versiera", "Weibull", "Ln(x)", "X^2",
+  "Round", "Chirp", "Rhombus", "CosH", "Cot", "CotH", "CotHCon", "CotHPro", "CscCon",
+  "Csc", "CscPro", "CscH", "CscHCon", "CscHPro", "RecipCon", "RecipPro", "SecCon",
+  "SecPro", "SecH", "Sinc", "SinH", "Sqrt", "Tan", "TanH", "ACos", "ACosH", "ACot",
+  "ACotCon", "ACotPro", "ACotH", "ACotHCon", "ACotHPro", "Acsc", "ACscCon", "ACscPro",
+  "AcscH", "ACscHCon", "ACscHPro", "Asec", "ASecCon", "ASecPro", "ASecH", "ASin", "ASinH",
+  "ATan", "ATanH", "Bartlett", "BarthannWin", "Blackman", "BlackmanH", "BohmanWin", "Boxcar",
+  "ChebWin", "FlattopWin", "Hamming", "Hanning", "Kaiser", "NuttallWin", "ParzenWin", "TaylorWin",
+  "Triang", "TukeyWin", "Butterworth", "Combin", "CPulse", "CWPulse", "RoundHalf", "BandLimited",
+  "BlaseiWave", "Chebyshev1", "Chebyshev2", "DampedOsc", "DualTone", "Gamma", "GateVibar",
+  "LFMPulse", "MCNoise", "Discharge", "Quake", "Radar", "Ripple", "RoundsPM", "StepResp",
+  "SwingOsc", "TV", "Voice", "AM", "FM", "PM", "PWM"
+]
