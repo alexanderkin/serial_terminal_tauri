@@ -531,7 +531,11 @@ fn wave_writes(channel: u8, current: &str, settings: WaveSettings) -> Result<Vec
 }
 
 fn error_queue(session: &mut Session) -> Result<Option<String>, String> {
-    let status = session.query("SYST:ERR?")?;
+    let status = super::readback::query(session, "SYST:ERR?", |raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    })?
+    .unwrap_or_default();
     let code = status.split(',').next().unwrap_or("").trim();
     match code.parse::<i32>() {
         Ok(0) => Ok(None),
@@ -550,7 +554,7 @@ pub(super) fn send_wave(session: &mut Session, commands: Vec<String>) -> Result<
             for command in commands {
                 session.send(&command)?;
                 if let Some(err) = error_queue(session)? {
-                    return Err(format!("{command}：{err}。请刷新后核对已生效的设置"));
+                    return Err(format!("{command}：{err}。请核对当前通道设置"));
                 }
             }
             return Ok(());
@@ -864,6 +868,22 @@ mod tests {
         assert_eq!(
             *sent.lock().unwrap(),
             ["SYST:ERR?", "SOUR1:FREQ 42Hz", "SYST:ERR?"]
+        );
+    }
+
+    #[test]
+    fn send_wave_retries_blank_error_queue_reply_once() {
+        let (mut session, sent) = fixture(&["", "0,\"No error\"", "", "0,\"No error\""]);
+        send_wave(&mut session, vec!["SOUR1:FREQ 1000Hz".into()]).unwrap();
+        assert_eq!(
+            *sent.lock().unwrap(),
+            [
+                "SYST:ERR?",
+                "SYST:ERR?",
+                "SOUR1:FREQ 1000Hz",
+                "SYST:ERR?",
+                "SYST:ERR?",
+            ]
         );
     }
 

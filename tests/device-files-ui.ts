@@ -43,6 +43,10 @@ let mockPowerOutput = false;
 const mockWaveOutputs = [false, true];
 const mockWaveShapes = ["SIN", "SIN"];
 let rejectNextWaveShape = false;
+let rejectNextWaveApply = false;
+let rejectNextWaveOutput = false;
+let rejectNextWaveRead = false;
+let rejectNextPowerApply = false;
 let mockHarmonicOrder = 4;
 let mockWaveOffset = 0;
 const mockModulation = { mode: "AM", enabled: false, source: "INT", shape: "SQU", rate: 1000, parameters: { depth: 40 }, unread: [] };
@@ -57,6 +61,10 @@ mockIPC(async (command, args: any = {}) => {
   if (command === "instrument_resources") return args.kind === "wave" ? [mockWaveResource] : ["COM5", "COM6"];
   if (command === "instrument_connect") return args.config.kind === "power" ? "OWON,SPE6103,TEST,firmware" : "OWON,XDG3252,TEST,firmware";
   if (command === "instrument_power") {
+    if (args.request.op === "set" && rejectNextPowerApply) {
+      rejectNextPowerApply = false;
+      throw { message: "电源设定被仪器拒绝", disconnected: false };
+    }
     if (args.request.op === "output") mockPowerOutput = args.request.enabled;
     return { voltage: 12, current: 1, ovp: 13, ocp: 1.5, output: mockPowerOutput, measurement: null };
   }
@@ -82,18 +90,30 @@ mockIPC(async (command, args: any = {}) => {
     const channel: number = args.channel;
     assert(channel === 1 || channel === 2, "read uses a valid channel");
     if (op === "output") {
+      if (rejectNextWaveOutput) {
+        rejectNextWaveOutput = false;
+        throw { message: "CH2 输出回读与请求不一致，请检查仪器面板", disconnected: false };
+      }
       mockWaveOutputs[channel - 1] = enabled;
     } else if (op === "set" && changes.shape) {
       assert(channel === 2 && Object.keys(changes).length === 1, "selecting a waveform writes only its shape on CH2");
       if (!rejectNextWaveShape) mockWaveShapes[channel - 1] = changes.shape;
       rejectNextWaveShape = false;
     } else if (op === "set") {
+      if (rejectNextWaveApply) {
+        rejectNextWaveApply = false;
+        throw { message: 'SOUR2:FREQ 100000000Hz：-201,"Invalid while in local"。请核对当前通道设置', disconnected: false };
+      }
       assert(channel === 2 && changes.offset === 0.125 && changes.shape === undefined, "harmonic editing applies the base offset without changing the waveform");
       assert(args.request.harmonic.index === 2 && args.request.harmonic.changes.order === 5, "the same request contains harmonic settings");
       mockWaveOffset = changes.offset;
       mockHarmonicOrder = args.request.harmonic.changes.order;
     } else {
       assert(op === "read", "channel navigation is read-only");
+      if (rejectNextWaveRead) {
+        rejectNextWaveRead = false;
+        throw { message: "临时回读失败", disconnected: false };
+      }
       instrumentReads[channel - 1]++;
     }
     const frequency = channel * 1000 + instrumentReads[channel - 1];
@@ -411,7 +431,49 @@ document.querySelector("#run-instrument-tests")!.addEventListener("click", async
     await waitFor(() => document.querySelector(".instrument-message")?.textContent?.includes("相位对齐指令") === true, "phase alignment feedback");
     assert(calls.filter(call => call.command === "instrument_wave" && call.args.request.op === "align_phase").length === 1, "phase alignment is sent once");
     assert(document.querySelector(picker("instrument-wave_family"))?.getAttribute("title") === "脉冲波", "phase alignment keeps pending waveform edits");
-    result.textContent = "PASS：选择波形立即显示对应字段并自动回读，手动回读不发写入指令，谐波与基础波形一起应用";
+
+    // Failed apply must show error, re-read actual device state, and keep the settings panel editable
+    rejectNextWaveApply = true;
+    field("frequency")!.value = "100000000";
+    field("frequency")!.dispatchEvent(new Event("input", { bubbles: true }));
+    const readsBeforeError = instrumentReads[1];
+    click('[data-command="apply"]');
+    await waitFor(() => document.querySelector(".instrument-message.error-text")?.textContent?.includes('-201,"Invalid while in local"') === true,
+      "rejected wave apply reports SCPI error");
+    assert(instrumentReads[1] === readsBeforeError + 1, "rejected wave apply automatically re-reads the channel");
+    assert(frequency() === String(2000 + instrumentReads[1]), "auto readback restores actual device frequency");
+    assert(!document.querySelector<HTMLFieldSetElement>(".instrument-wave-layout .instrument-settings")?.disabled,
+      "waveform settings fieldset remains editable after write error");
+    assert(!document.querySelector<HTMLButtonElement>('[data-command="apply"]')?.disabled,
+      "apply button remains clickable after write error");
+    assert(buttonReady(outputToggle, "关闭输出"), "output status stays known after recovered write error");
+
+    // Failed output toggle with failed recovery readback fails output status closed without locking settings
+    rejectNextWaveOutput = true;
+    rejectNextWaveRead = true;
+    click(outputToggle);
+    await waitFor(() => document.querySelector(".instrument-message.error-text")?.textContent?.includes("输出回读与请求不一致") === true,
+      "failed output toggle reports mismatch");
+    assert(!document.querySelector<HTMLFieldSetElement>(".instrument-wave-layout .instrument-settings")?.disabled,
+      "waveform settings stay editable even if recovery readback fails");
+    assert(document.querySelector(".instrument-status")?.textContent?.includes("已连接") === true
+      && document.body.textContent?.includes("输出状态未知") === true,
+      "unrecovered output toggle marks output unknown fail-closed");
+
+    // Failed power apply also preserves editable settings
+    click('[data-command="power"]');
+    await waitFor(() => field("voltage", "power")?.value === "12", "switch back to connected power supply");
+    rejectNextPowerApply = true;
+    field("voltage", "power")!.value = "99";
+    field("voltage", "power")!.dispatchEvent(new Event("input", { bubbles: true }));
+    click('[data-command="apply"]');
+    await waitFor(() => document.querySelector(".instrument-message.error-text")?.textContent?.includes("电源设定被仪器拒绝") === true,
+      "rejected power apply reports error");
+    assert(field("voltage", "power")?.value === "12", "rejected power apply restores readback voltage");
+    assert(!document.querySelector<HTMLFieldSetElement>(".instrument-settings")?.disabled,
+      "power settings fieldset remains editable after write error");
+
+    result.textContent = "PASS：选择波形立即显示对应字段并自动回读，手动回读不发写入指令，谐波与基础波形一起应用，写入报错自动回读且不灰掉设置面板";
   } catch (error) {
     result.textContent = `FAIL：${String(error)}`;
     console.error(error);

@@ -201,6 +201,10 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+function isDisconnected(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "disconnected" in error && error.disconnected);
+}
+
 export class InstrumentsPanel {
   private readonly root = document.createElement("div");
   private readonly pickers = new Map<InstrumentPickerId, InstrumentPicker>();
@@ -520,7 +524,7 @@ export class InstrumentsPanel {
     } catch (error) {
       link.error = true;
       link.message = errorMessage(error);
-      if (error && typeof error === "object" && "disconnected" in error && error.disconnected) this.clearConnection(kind);
+      if (isDisconnected(error)) this.clearConnection(kind);
     } finally {
       link.busy = false;
       if (this.selected === kind) {
@@ -615,6 +619,22 @@ export class InstrumentsPanel {
     await this.waveRequest(channel, {
       op: "read", harmonic_index: state.draft.shape === "HARM" ? Number(state.harmonicIndex) : null,
     });
+  }
+
+  private async recoverAfterWriteError(
+    error: unknown,
+    recover: () => Promise<void>,
+    onRecoverFailure?: () => void,
+  ): Promise<never> {
+    if (!isDisconnected(error)) {
+      try {
+        await recover();
+      } catch (readError) {
+        if (isDisconnected(readError)) throw readError;
+        onRecoverFailure?.();
+      }
+    }
+    throw error;
   }
 
   private waveChanges(state: ChannelState): object {
@@ -717,19 +737,40 @@ export class InstrumentsPanel {
         const enabled = snapshot?.output === false;
         const request = { op: "output", enabled };
         if (kind === "power") {
-          this.power = null;
-          await this.powerRequest(request);
+          try {
+            await this.powerRequest(request);
+          } catch (error) {
+            await this.recoverAfterWriteError(
+              error,
+              () => this.powerRequest({ op: "read" }),
+              () => { if (this.power) this.power.output = null; },
+            );
+          }
         } else {
-          this.channels[this.channel].snapshot = null;
-          await this.waveRequest(this.channel, request);
+          const channel = this.channel;
+          try {
+            await this.waveRequest(channel, request);
+          } catch (error) {
+            await this.recoverAfterWriteError(
+              error,
+              () => this.readWave(channel),
+              () => {
+                const state = this.channels[channel];
+                if (state.snapshot) state.snapshot.output = null;
+              },
+            );
+          }
         }
         return enabled ? "设备已确认开启输出" : "设备已确认关闭输出";
       }
       if (kind === "power" && command === "apply" && this.power) {
         const changes = changedNumbers(powerFields, this.powerDraft, valuesFrom(powerFields, this.power));
         if (!Object.keys(changes).length) return "没有变更";
-        this.power = null;
-        await this.powerRequest({ op: "set", changes });
+        try {
+          await this.powerRequest({ op: "set", changes });
+        } catch (error) {
+          await this.recoverAfterWriteError(error, () => this.powerRequest({ op: "read" }));
+        }
         return "已回读电源设定";
       }
       if (kind === "wave") {
@@ -759,13 +800,17 @@ export class InstrumentsPanel {
           return enabled ? "设备已确认开启调制" : "设备已确认关闭调制";
         }
         if (command === "apply") {
+          const channel = this.channel;
           const changes = this.waveChanges(state);
           const harmonicChanges = this.harmonicChanges(state);
           if (!Object.keys(changes).length && !Object.keys(harmonicChanges).length) return "没有变更";
           const harmonic = state.draft.shape === "HARM"
             ? { index: Number(state.harmonicIndex), changes: harmonicChanges } : null;
-          state.snapshot = null;
-          await this.waveRequest(this.channel, { op: "set", changes, harmonic });
+          try {
+            await this.waveRequest(channel, { op: "set", changes, harmonic });
+          } catch (error) {
+            await this.recoverAfterWriteError(error, () => this.readWave(channel));
+          }
           return "已回读通道参数";
         }
         if (command === "catalog") {

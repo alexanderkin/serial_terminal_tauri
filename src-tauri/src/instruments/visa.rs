@@ -260,6 +260,7 @@ impl Scpi for UsbTmc {
                 .iter()
                 .all(|byte| byte.is_ascii_whitespace() || *byte == 0)
         {
+            thread::sleep(COMMAND_SETTLE);
             self.set_timeout(LATE_REPLY_TIMEOUT_MS)?;
             (status, received) = self.read_block(&mut block);
             self.set_timeout(IO_TIMEOUT.as_millis() as usize)?;
